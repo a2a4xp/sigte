@@ -1,0 +1,356 @@
+            <div class="dashboard-controls">
+                <button class="control-btn" onclick="refreshDashboard()">
+                    <span>🔄</span> Atualizar
+                </button>
+                <button class="control-btn" onclick="toggleAutoRefresh()">
+                    <span id="auto-refresh-icon">⏸️</span> <span id="auto-refresh-text">Auto-refresh</span>
+                </button>
+                <button class="control-btn" onclick="exportDashboard()">
+                    <span>📊</span> Exportar
+                </button>
+            </div>
+        </div>
+
+        <!-- Ações Rápidas -->
+        <div class="quick-actions">
+            <div class="quick-action" onclick="App.UI.showForm('alunos')">
+                <div class="quick-action-icon">👥</div>
+                <div class="quick-action-title">Cadastrar Aluno</div>
+                <div class="quick-action-description">Adicionar novo aluno ao sistema</div>
+            </div>
+            <div class="quick-action" onclick="App.UI.showForm('frequencia')">
+                <div class="quick-action-icon">📋</div>
+                <div class="quick-action-title">Registrar Frequência</div>
+                <div class="quick-action-description">Marcar presença dos alunos</div>
+            </div>
+            <div class="quick-action" onclick="App.UI.showForm('rotas')">
+                <div class="quick-action-icon">🚌</div>
+                <div class="quick-action-title">Gerenciar Rotas</div>
+                <div class="quick-action-description">Configurar rotas e capacidades</div>
+            </div>
+            <div class="quick-action" onclick="generateRouteAnalysis()">
+                <div class="quick-action-icon">📈</div>
+                <div class="quick-action-title">Análise de Rotas</div>
+                <div class="quick-action-description">Relatório detalhado das rotas</div>
+            </div>
+        </div>
+
+        <!-- Abas do Dashboard -->
+        <div class="dashboard-tabs">
+            <button class="tab-btn active" onclick="showTab('overview')">Visão Geral</button>
+            <button class="tab-btn" onclick="showTab('analytics')">Análises</button>
+            <button class="tab-btn" onclick="showTab('reports')">Relatórios</button>
+            <button class="tab-btn" onclick="showTab('alerts')">Alertas</button>
+        </div>
+
+        <!-- Conteúdo das Abas -->
+        <div id="overview-tab" class="tab-content active">
+            <div id="dashboard-overview">
+                <div class="loading-spinner">
+                    <div class="spinner"></div>
+                    Carregando dados do dashboard...
+                </div>
+            </div>
+        </div>
+
+        <div id="analytics-tab" class="tab-content">
+            <div id="dashboard-analytics">
+                <div class="loading-spinner">
+                    <div class="spinner"></div>
+                    Carregando análises...
+                </div>
+            </div>
+        </div>
+
+        <div id="reports-tab" class="tab-content">
+            <div id="dashboard-reports">
+                <div class="loading-spinner">
+                    <div class="spinner"></div>
+                    Carregando relatórios...
+                </div>
+            </div>
+        </div>
+
+        <div id="alerts-tab" class="tab-content">
+            <div id="dashboard-alerts">
+                <div class="loading-spinner">
+                    <div class="spinner"></div>
+                    Carregando alertas...
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let autoRefreshInterval = null;
+        let isAutoRefreshEnabled = true;
+        let currentChartInstances = {}; // To store Chart.js instances
+        let currentRetryAttempt = 0;
+        const MAX_RETRIES = 3;
+
+        // Inicializar dashboard quando a página carregar
+        document.addEventListener('DOMContentLoaded', function() {
+            loadDashboardContent();
+            startAutoRefresh();
+        });
+
+        function showTab(tabName) {
+            // Ocultar todas as abas
+            document.querySelectorAll('.tab-content').forEach(tab => {
+                tab.classList.remove('active');
+            });
+            document.querySelectorAll('.tab-btn').forEach(btn => {
+                btn.classList.remove('active');
+            });
+
+            // Mostrar aba selecionada
+            document.getElementById(tabName + '-tab').classList.add('active');
+            event.target.classList.add('active');
+
+            // Carregar conteúdo específico da aba
+            loadTabContent(tabName);
+        }
+
+        function loadDashboardContent() {
+            const overviewDiv = document.getElementById('dashboard-overview');
+            const analyticsDiv = document.getElementById('dashboard-analytics');
+            const reportsDiv = document.getElementById('dashboard-reports');
+            const alertsDiv = document.getElementById('dashboard-alerts');
+
+            overviewDiv.innerHTML = '<div class="loading-spinner"><div class="spinner"></div>Carregando dados do dashboard...</div>';
+            analyticsDiv.innerHTML = '<div class="loading-spinner"><div class="spinner"></div>Carregando análises...</div>';
+            reportsDiv.innerHTML = '<div class="loading-spinner"><div class="spinner"></div>Carregando relatórios...</div>';
+            alertsDiv.innerHTML = '<div class="loading-spinner"><div class="spinner"></div>Carregando alertas...</div>';
+
+            google.script.run
+                .withSuccessHandler(function(response) {
+                    if (response.success) {
+                        overviewDiv.innerHTML = response.html.overview;
+                        analyticsDiv.innerHTML = response.html.analytics;
+                        reportsDiv.innerHTML = response.html.reports;
+                        alertsDiv.innerHTML = response.html.alerts;
+                        renderCharts(response.chartData);
+                    } else {
+                        overviewDiv.innerHTML = `<div class="error-message">${response.message}</div>`;
+                        analyticsDiv.innerHTML = `<div class="error-message">${response.message}</div>`;
+                        reportsDiv.innerHTML = `<div class="error-message">${response.message}</div>`;
+                        alertsDiv.innerHTML = `<div class="error-message">${response.message}</div>`;
+                        App.UI.showToast('Erro ao carregar dashboard: ' + response.message, 'error');
+                    }
+                })
+                .withFailureHandler(function(error) {
+                    const errorMessage = `Erro ao carregar dashboard: ${error.message}`; 
+                    
+                    // Check for 429 (Too Many Requests) and retry
+                    if (error.message && error.message.includes('429') && currentRetryAttempt < MAX_RETRIES) {
+                        currentRetryAttempt++;
+                        const delay = Math.pow(2, currentRetryAttempt) * 1000; // Exponential backoff
+                        App.UI.showToast(`Demasiadas requisições. Tentando novamente em ${delay / 1000} segundos... (Tentativa ${currentRetryAttempt}/${MAX_RETRIES})`, 'warning');
+                        setTimeout(loadDashboardContent, delay);
+                    } else {
+                        overviewDiv.innerHTML = `<div class="error-message">${errorMessage}</div>`;
+                        analyticsDiv.innerHTML = `<div class="error-message">${errorMessage}</div>`;
+                        reportsDiv.innerHTML = `<div class="error-message">${errorMessage}</div>`;
+                        alertsDiv.innerHTML = `<div class="error-message">${errorMessage}</div>`;
+                        App.UI.showToast(errorMessage, 'error');
+                        currentRetryAttempt = 0; // Reset retry attempt on final failure
+                    }
+                })
+                .generateAdvancedDashboardHTML(); // Certifique-se que está usando esta função
+        }
+
+        function loadTabContent(tabName) {
+            // Content is already loaded by loadDashboardContent, just ensure charts are rendered if it's analytics
+            if (tabName === 'analytics') {
+                // Re-render charts if tab is switched to analytics and data is available
+                // This assumes dashboardData is globally available or re-fetched
+                // For simplicity, we'll re-call loadDashboardContent which re-renders all.
+                // A more optimized approach would be to store chartData and only re-render charts.
+                loadDashboardContent(); 
+            }
+        }
+
+        function renderCharts(chartData) {
+            // Destroy existing chart instances to prevent duplicates
+            for (const chartId in currentChartInstances) {
+                if (currentChartInstances[chartId]) {
+                    currentChartInstances[chartId].destroy();
+                }
+            }
+            currentChartInstances = {};
+
+            if (chartData.frequency && chartData.frequency.labels.length > 0) {
+                const ctx = document.getElementById('frequencyChart');
+                if (ctx) {
+                    currentChartInstances.frequencyChart = new Chart(ctx, {
+                        type: 'line',
+                        data: {
+                            labels: chartData.frequency.labels,
+                            datasets: [{
+                                label: 'Registros de Frequência',
+                                data: chartData.frequency.data,
+                                borderColor: 'rgb(59, 130, 246)',
+                                backgroundColor: 'rgba(59, 130, 246, 0.1)',
+                                tension: 0.4
+                            }]
+                        },
+                        options: {
+                            responsive: true,
+                            plugins: {
+                                title: {
+                                    display: true,
+                                    text: 'Tendência de Registros - Últimos 7 Dias'
+                                }
+                            }
+                        }
+                    });
+                }
+            }
+
+            if (chartData.occupancy && chartData.occupancy.labels.length > 0) {
+                const ctx = document.getElementById('occupancyChart');
+                if (ctx) {
+                    currentChartInstances.occupancyChart = new Chart(ctx, {
+                        type: 'bar',
+                        data: {
+                            labels: chartData.occupancy.labels,
+                            datasets: [{
+                                label: 'Percentual de Ocupação',
+                                data: chartData.occupancy.data,
+                                backgroundColor: 'rgba(16, 185, 129, 0.8)',
+                                borderColor: 'rgba(16, 185, 129, 1)',
+                                borderWidth: 1
+                            }]
+                        },
+                        options: {
+                            responsive: true,
+                            plugins: {
+                                title: {
+                                    display: true,
+                                    text: 'Ocupação das Rotas'
+                                }
+                            },
+                            scales: {
+                                y: {
+                                    beginAtZero: true,
+                                    max: 100,
+                                    title: {
+                                        display: true,
+                                        text: 'Ocupação (%)'
+                                    }
+                                }
+                            }
+                        }
+                    });
+                }
+            }
+
+            if (chartData.distribution && chartData.distribution.labels.length > 0) {
+                const ctx = document.getElementById('shiftDistributionChart');
+                if (ctx) {
+                    currentChartInstances.shiftDistributionChart = new Chart(ctx, {
+                        type: 'doughnut',
+                        data: {
+                            labels: chartData.distribution.labels,
+                            datasets: [{
+                                data: chartData.distribution.data,
+                                backgroundColor: [
+                                    'rgba(255, 99, 132, 0.8)',
+                                    'rgba(54, 162, 235, 0.8)',
+                                    'rgba(255, 206, 86, 0.8)'
+                                ],
+                                borderColor: [
+                                    'rgba(255, 99, 132, 1)',
+                                    'rgba(54, 162, 235, 1)',
+                                    'rgba(255, 206, 86, 1)'
+                                ],
+                                borderWidth: 1
+                            }]
+                        },
+                        options: {
+                            responsive: true,
+                            plugins: {
+                                title: {
+                                    display: true,
+                                    text: 'Distribuição por Turno'
+                                }
+                            }
+                        }
+                    });
+                }
+            }
+        }
+
+        function refreshDashboard() {
+            App.UI.showToast('Atualizando dashboard...', 'info');
+            loadDashboardContent();
+        }
+
+        function toggleAutoRefresh() {
+            const icon = document.getElementById('auto-refresh-icon');
+            const text = document.getElementById('auto-refresh-text');
+            
+            if (isAutoRefreshEnabled) {
+                stopAutoRefresh();
+                icon.textContent = '▶️';
+                text.textContent = 'Iniciar Auto-refresh';
+                App.UI.showToast('Auto-refresh pausado', 'info');
+            } else {
+                startAutoRefresh();
+                icon.textContent = '⏸️';
+                text.textContent = 'Pausar Auto-refresh';
+                App.UI.showToast('Auto-refresh ativado', 'success');
+            }
+            
+            isAutoRefreshEnabled = !isAutoRefreshEnabled;
+        }
+
+        function startAutoRefresh() {
+            if (autoRefreshInterval) {
+                clearInterval(autoRefreshInterval);
+            }
+            
+            autoRefreshInterval = setInterval(() => {
+                if (isAutoRefreshEnabled) {
+                    loadDashboardContent();
+                }
+            }, 60000); // Atualizar a cada 60 segundos
+        }
+
+        function stopAutoRefresh() {
+            if (autoRefreshInterval) {
+                clearInterval(autoRefreshInterval);
+                autoRefreshInterval = null;
+            }
+        }
+
+        function generateRouteAnalysis() {
+            const reportOutput = document.getElementById('report-output');
+            reportOutput.innerHTML = '<div class="loading-spinner"><div class="spinner"></div>Gerando análise de rotas...</div>';
+            
+            google.script.run
+                .withSuccessHandler(function(html) {
+                    reportOutput.innerHTML = html;
+                    // Mudar para a aba de relatórios
+                    showTab('reports');
+                    App.UI.showToast('Análise de rotas gerada com sucesso!', 'success');
+                })
+                .withFailureHandler(function(error) {
+                    reportOutput.innerHTML = `<div class="error-message">Erro ao gerar análise: ${error.message}</div>`;
+                    App.UI.showToast('Erro ao gerar análise: ' + error.message, 'error');
+                })
+                .generateReport('route_occupancy'); // Assuming this is the route analysis report
+        }
+
+        function exportDashboard() {
+            App.UI.showToast('Funcionalidade de exportação em desenvolvimento', 'info');
+        }
+
+        function exportReport(format) {
+            App.UI.showToast(`Exportando relatório em formato ${format.toUpperCase()}...`, 'info');
+            // Implementar exportação
+        }
+
+        function dismissAlert(alertId) {
+            App.UI.showToast('Alerta dispe
+(Content truncated due to size limit. Use page ranges or line ranges to read remaining content)
